@@ -1,0 +1,26 @@
+[project]
+name = "zeising"
+version = "0.1.0"
+description = "MCP server that builds SVG logos from Fibonacci-proportioned circles, triangles and squares"
+readme = "README.md"
+authors = [
+    { name = "Koen van Esterik", email = "koen@vanesterik.dev" }
+]
+requires-python = ">=3.12"
+dependencies = [
+    "mcp>=2.3,<3",
+    "pydantic>=2",
+    "skia-pathops>=0.9",
+]
+
+[project.scripts]
+zeising = "zeising.server:main"
+
+[build-system]
+requires = ["uv_build>=0.12.23,<0.13.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+]
