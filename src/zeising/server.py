@@ -1,8 +1,11 @@
 """The zeising MCP server: Fibonacci-proportioned logos as SVG, over stdio."""
 
+import os
 import re
+import unicodedata
 from collections import Counter
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from mcp.server import MCPServer
 
@@ -71,13 +74,21 @@ def _resolve_dir(output_dir: str) -> Path:
 
 
 def _slug(name: str) -> str:
-    return re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-") or "logo"
+    ascii_name = unicodedata.normalize("NFKD", name).encode("ascii", "ignore").decode()
+    return re.sub(r"[^a-z0-9]+", "-", ascii_name.lower()).strip("-")
 
 
-def _check_names(logos: list[Logo]) -> list[str]:
-    counts = Counter(_slug(logo.name) for logo in logos)
-    return [f"{slug}: {n} logos share this file name; give them distinct names"
-            for slug, n in counts.items() if n > 1]
+def _slugs(logos: list[Logo]) -> list[str]:
+    """File stems for each logo; names with no Latin letters fall back to logo-<n>."""
+    return [_slug(logo.name) or f"logo-{i}" for i, logo in enumerate(logos, start=1)]
+
+
+def _check_names(logos: list[Logo], slugs: list[str]) -> list[str]:
+    clashes: dict[str, list[str]] = {}
+    for logo, slug in zip(logos, slugs):
+        clashes.setdefault(slug, []).append(logo.name)
+    return [f"{slug}: names {names} share this file name; give them distinct names"
+            for slug, names in clashes.items() if len(names) > 1]
 
 
 def _render(logos: list[Logo], color: str) -> tuple[list[Cell], list[str]]:
@@ -100,28 +111,37 @@ def _result(out_dir: Path | None = None, files: list[str] | None = None,
     }
 
 
-def _write(out_dir: Path, title: str, cells: list[Cell], row_labels: list[str] | None) -> dict:
-    out_dir.mkdir(parents=True, exist_ok=True)
-    files = []
-    for logo, mark, construction in cells:
-        slug = _slug(logo.name)
-        for path, svg in ((out_dir / f"{slug}.svg", mark),
-                          (out_dir / f"{slug}.construction.svg", construction)):
-            path.write_text(svg, encoding="utf-8")
-            files.append(str(path))
-    (out_dir / "index.html").write_text(grid_html(title, cells, row_labels), encoding="utf-8")
+def _write(out_dir: Path, title: str, cells: list[Cell], slugs: list[str],
+           row_labels: list[str] | None) -> dict:
+    """Write everything to a temporary folder first, so a failure leaves no partial output."""
+    contents: dict[str, str] = {}
+    for (_, mark, construction), slug in zip(cells, slugs):
+        contents[f"{slug}.svg"] = mark
+        contents[f"{slug}.construction.svg"] = construction
+    contents["index.html"] = grid_html(title, cells, row_labels)
+    try:
+        out_dir.mkdir(parents=True, exist_ok=True)
+        with TemporaryDirectory(dir=out_dir, prefix=".zeising-") as tmp:
+            for name, text in contents.items():
+                (Path(tmp) / name).write_text(text, encoding="utf-8")
+            for name in contents:
+                os.replace(Path(tmp) / name, out_dir / name)
+    except OSError as error:
+        return _result(out_dir, errors=[f"could not write to {out_dir}: {error}"])
+    files = [str(out_dir / name) for name in contents if name != "index.html"]
     return _result(out_dir, files)
 
 
 def _prepare(logos: list[Logo], output_dir: str, color: str
-             ) -> tuple[Path | None, list[Cell], list[str]]:
+             ) -> tuple[Path | None, list[Cell], list[str], list[str]]:
     try:
         out_dir = _resolve_dir(output_dir)
     except ValueError as error:
-        return None, [], [str(error)]
-    errors = _check_names(logos)
+        return None, [], [], [str(error)]
+    slugs = _slugs(logos)
+    errors = _check_names(logos, slugs)
     cells, render_errors = _render(logos, color)
-    return out_dir, cells, errors + render_errors
+    return out_dir, cells, slugs, errors + render_errors
 
 
 def generate(description: str, logos: list[Logo], output_dir: str,
@@ -131,10 +151,10 @@ def generate(description: str, logos: list[Logo], output_dir: str,
     if len(logos) != 9 or any(counts[row] != 3 for row in ROWS):
         return _result(errors=[f"need exactly 3 logos per base shape (9 in all), got {dict(counts)}"])
     ordered = sorted(logos, key=lambda logo: ROWS.index(logo.base_shape))
-    out_dir, cells, errors = _prepare(ordered, output_dir, color)
+    out_dir, cells, slugs, errors = _prepare(ordered, output_dir, color)
     if errors:
         return _result(out_dir, errors=errors)
-    return _write(out_dir, description, cells, [row.capitalize() for row in ROWS])
+    return _write(out_dir, description, cells, slugs, [row.capitalize() for row in ROWS])
 
 
 def refine(logo: Logo, variations: list[Logo], output_dir: str,
@@ -143,10 +163,10 @@ def refine(logo: Logo, variations: list[Logo], output_dir: str,
     if len(variations) != 8:
         return _result(errors=[f"need exactly 8 variations, got {len(variations)}"])
     ordered = [*variations[:4], logo, *variations[4:]]
-    out_dir, cells, errors = _prepare(ordered, output_dir, color)
+    out_dir, cells, slugs, errors = _prepare(ordered, output_dir, color)
     if errors:
         return _result(out_dir, errors=errors)
-    return _write(out_dir, f"Variations on {logo.name}", cells, None)
+    return _write(out_dir, f"Variations on {logo.name}", cells, slugs, None)
 
 
 @mcp.tool()
